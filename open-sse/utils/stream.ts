@@ -2796,8 +2796,15 @@ export function createSSEStream(options: StreamOptions = {}) {
             for (const part of geminiChunk.candidates[0].content.parts) {
               if (part.text && typeof part.text === "string") {
                 totalContentLength += part.text.length;
-                if (state?.accumulatedContent !== undefined)
+                if (part.thought === true) {
+                  if (state?.accumulatedReasoning !== undefined)
+                    state.accumulatedReasoning = appendBoundedText(
+                      state.accumulatedReasoning,
+                      part.text
+                    );
+                } else if (state?.accumulatedContent !== undefined) {
                   state.accumulatedContent = appendBoundedText(state.accumulatedContent, part.text);
+                }
               }
             }
           }

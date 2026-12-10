@@ -2354,6 +2354,7 @@ async function handleChatCoreInner({
         getModelPreserveOpenAIDeveloperRole,
         log,
       }));
+    } else if (isClaudePassthrough) {
       // Pure passthrough: forward the body as-is without OpenAI round-trip (#1359). Extracted to
       // chatCore/claudePassthroughBody.ts (chatCore slice 2).
       translatedBody = buildClaudePassthroughBody({

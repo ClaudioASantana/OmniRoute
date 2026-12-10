@@ -16,6 +16,11 @@ import {
   buildClaudeWebSearchBlockEvents,
   toClaudeWebSearchResults,
 } from "../helpers/claudeServerWebSearch.ts";
+import {
+  consumeTextualReasoningChunk,
+  createTextualReasoningState,
+  flushTextualReasoningState,
+} from "../helpers/textualReasoningTags.ts";
 
 function normalizeToolName(name: string, toolNameMap: unknown, clientTools: unknown): string {
   return restoreDeclaredToolName(name, toolNameMap, clientTools);
@@ -107,6 +112,7 @@ function emitGroundingWebSearch(candidate, state, results) {
 
   // Close the open text/thinking block first so the search pair gets fresh indices. On the
   // finish chunk the held XML tail is part of that answer text and goes out before the pair.
+  flushTextualReasoningToResults(state, results);
   flushMarkdownBuffer(state, results);
   if (candidate.finishReason) flushXmlInvokeBuffer(state, results);
   if (state.openTextBlockIdx !== null) {
@@ -126,6 +132,142 @@ function emitGroundingWebSearch(candidate, state, results) {
   state.contentBlockIndex = nextIndex;
 
   state.groundingProcessed = true;
+}
+
+function emitThinkingBlock(thinkingText: string, state, results) {
+  if (!thinkingText) return;
+  // Close any open text block first
+  flushMarkdownBuffer(state, results);
+  if (state.openTextBlockIdx !== null) {
+    results.push({ type: "content_block_stop", index: state.openTextBlockIdx });
+    state.openTextBlockIdx = null;
+  }
+  const idx = state.contentBlockIndex++;
+  results.push({
+    type: "content_block_start",
+    index: idx,
+    content_block: { type: "thinking", thinking: "" },
+  });
+  results.push({
+    type: "content_block_delta",
+    index: idx,
+    delta: { type: "thinking_delta", thinking: thinkingText },
+  });
+  results.push({ type: "content_block_stop", index: idx });
+}
+
+function emitRegularTextSegment(text: string, hasThoughtSig: unknown, state, results) {
+  if (!text) return;
+  const { cleaned, toolCalls: textToolCalls } = extractXmlInvokeBlocks(text, state);
+
+  // Process any extracted text-format tool calls (<tool_call>, TOOL_CALL, <invoke>)
+  if (textToolCalls.length > 0) {
+    flushMarkdownBuffer(state, results);
+    if (state.openTextBlockIdx !== null) {
+      results.push({ type: "content_block_stop", index: state.openTextBlockIdx });
+      state.openTextBlockIdx = null;
+    }
+    for (const tc of textToolCalls) {
+      const idx = state.contentBlockIndex++;
+      const restoredToolName = restoreDeclaredToolName(
+        tc.name,
+        state.toolNameMap,
+        state.clientTools
+      );
+      const signatureForToolCall =
+        (typeof hasThoughtSig === "string" && hasThoughtSig.length > 0 ? hasThoughtSig : null) ||
+        (typeof state.pendingThoughtSignature === "string" &&
+        state.pendingThoughtSignature.length > 0
+          ? state.pendingThoughtSignature
+          : null);
+      if (signatureForToolCall) {
+        storeGeminiThoughtSignature(
+          buildGeminiThoughtSignatureKey(state.signatureNamespace, tc.id),
+          signatureForToolCall
+        );
+        state.pendingThoughtSignature = null;
+      }
+
+      results.push({
+        type: "content_block_start",
+        index: idx,
+        content_block: { type: "tool_use", id: tc.id, name: restoredToolName, input: {} },
+      });
+      results.push({
+        type: "content_block_delta",
+        index: idx,
+        delta: { type: "input_json_delta", partial_json: JSON.stringify(tc.args || {}) },
+      });
+      results.push({ type: "content_block_stop", index: idx });
+      if (!state.hasToolUse) state.hasToolUse = true;
+    }
+  }
+
+  if (cleaned) {
+    // Rehydrate buffered Markdown boundary prefix before emitting.
+    const bufferedPrefix = state._markdownBuffer || "";
+    state._markdownBuffer = "";
+    const combinedText = bufferedPrefix + cleaned;
+    const {
+      emit: textToEmit,
+      hold: textToHold,
+      backtickRun,
+      trailingBackslash,
+      fenceRun,
+      fenceOpening,
+      fenceClosingRun,
+      lineIndent,
+    } = splitMarkdownBoundary(
+      combinedText,
+      state._markdownCodeSpanRun || 0,
+      state._markdownTrailingBackslash === true,
+      state._markdownFenceRun || 0,
+      state._markdownFenceOpening === true,
+      state._markdownFenceClosingRun || 0,
+      state._markdownLineIndent || 0
+    );
+    state._markdownBuffer = textToHold;
+    state._markdownCodeSpanRun = backtickRun || 0;
+    state._markdownTrailingBackslash = trailingBackslash === true;
+    state._markdownFenceRun = fenceRun || 0;
+    state._markdownFenceOpening = fenceOpening === true;
+    state._markdownFenceClosingRun = fenceClosingRun || 0;
+    state._markdownLineIndent = lineIndent || 0;
+
+    // Fully-held chunk (e.g. "`" + "code" -> whole text deferred to the
+    // boundary buffer): emitting an empty delta here opens a text block
+    // and fires a zero-length text_delta for nothing. The held content
+    // flushes on the next chunk; skip the event pair entirely.
+    if (textToEmit) {
+      // Open a new text block only if none is open yet
+      if (state.openTextBlockIdx === null) {
+        const idx = state.contentBlockIndex++;
+        state.openTextBlockIdx = idx;
+        results.push({
+          type: "content_block_start",
+          index: idx,
+          content_block: { type: "text", text: "" },
+        });
+      }
+      results.push({
+        type: "content_block_delta",
+        index: state.openTextBlockIdx,
+        delta: { type: "text_delta", text: textToEmit },
+      });
+    }
+  }
+}
+
+function flushTextualReasoningToResults(state, results) {
+  if (!state._textualReasoning) return;
+  const segments = flushTextualReasoningState(state._textualReasoning);
+  for (const segment of segments) {
+    if (segment.kind === "reasoning") {
+      emitThinkingBlock(segment.text, state, results);
+    } else {
+      emitRegularTextSegment(segment.text, false, state, results);
+    }
+  }
 }
 
 /**
@@ -162,6 +304,7 @@ export function geminiToClaudeResponse(chunk, state) {
     state._markdownFenceOpening = false;
     state._markdownFenceClosingRun = 0;
     state._markdownLineIndent = 0;
+    state._textualReasoning = createTextualReasoningState();
 
     results.push({
       type: "message_start",
@@ -192,24 +335,8 @@ export function geminiToClaudeResponse(chunk, state) {
 
       // Thinking content → thinking block (always open+close per chunk)
       if (isThought && part.text) {
-        // Close any open text block first
-        flushMarkdownBuffer(state, results);
-        if (state.openTextBlockIdx !== null) {
-          results.push({ type: "content_block_stop", index: state.openTextBlockIdx });
-          state.openTextBlockIdx = null;
-        }
-        const idx = state.contentBlockIndex++;
-        results.push({
-          type: "content_block_start",
-          index: idx,
-          content_block: { type: "thinking", thinking: "" },
-        });
-        results.push({
-          type: "content_block_delta",
-          index: idx,
-          delta: { type: "thinking_delta", thinking: part.text },
-        });
-        results.push({ type: "content_block_stop", index: idx });
+        flushTextualReasoningToResults(state, results);
+        emitThinkingBlock(part.text, state, results);
         continue;
       }
 
@@ -227,6 +354,7 @@ export function geminiToClaudeResponse(chunk, state) {
       // Function call → tool_use block
       if (part.functionCall) {
         // Close any open text block first
+        flushTextualReasoningToResults(state, results);
         flushMarkdownBuffer(state, results);
         if (state.openTextBlockIdx !== null) {
           results.push({ type: "content_block_stop", index: state.openTextBlockIdx });
@@ -291,104 +419,15 @@ export function geminiToClaudeResponse(chunk, state) {
         !part.functionCall;
 
       if (isRegularText || isTextAfterThinking) {
-        const { cleaned, toolCalls: textToolCalls } = extractXmlInvokeBlocks(part.text, state);
-
-        // Process any extracted text-format tool calls (<tool_call>, TOOL_CALL, <invoke>)
-        if (textToolCalls.length > 0) {
-          flushMarkdownBuffer(state, results);
-          if (state.openTextBlockIdx !== null) {
-            results.push({ type: "content_block_stop", index: state.openTextBlockIdx });
-            state.openTextBlockIdx = null;
-          }
-          for (const tc of textToolCalls) {
-            const idx = state.contentBlockIndex++;
-            const restoredToolName = restoreDeclaredToolName(
-              tc.name,
-              state.toolNameMap,
-              state.clientTools
-            );
-            const signatureForToolCall =
-              (typeof hasThoughtSig === "string" && hasThoughtSig.length > 0
-                ? hasThoughtSig
-                : null) ||
-              (typeof state.pendingThoughtSignature === "string" &&
-              state.pendingThoughtSignature.length > 0
-                ? state.pendingThoughtSignature
-                : null);
-            if (signatureForToolCall) {
-              storeGeminiThoughtSignature(
-                buildGeminiThoughtSignatureKey(state.signatureNamespace, tc.id),
-                signatureForToolCall
-              );
-              state.pendingThoughtSignature = null;
-            }
-
-            results.push({
-              type: "content_block_start",
-              index: idx,
-              content_block: { type: "tool_use", id: tc.id, name: restoredToolName, input: {} },
-            });
-            results.push({
-              type: "content_block_delta",
-              index: idx,
-              delta: { type: "input_json_delta", partial_json: JSON.stringify(tc.args || {}) },
-            });
-            results.push({ type: "content_block_stop", index: idx });
-            if (!state.hasToolUse) state.hasToolUse = true;
-          }
+        if (!state._textualReasoning) {
+          state._textualReasoning = createTextualReasoningState();
         }
-
-        if (cleaned) {
-          // Rehydrate buffered Markdown boundary prefix before emitting.
-          const bufferedPrefix = state._markdownBuffer || "";
-          state._markdownBuffer = "";
-          const combinedText = bufferedPrefix + cleaned;
-          const {
-            emit: textToEmit,
-            hold: textToHold,
-            backtickRun,
-            trailingBackslash,
-            fenceRun,
-            fenceOpening,
-            fenceClosingRun,
-            lineIndent,
-          } = splitMarkdownBoundary(
-            combinedText,
-            state._markdownCodeSpanRun || 0,
-            state._markdownTrailingBackslash === true,
-            state._markdownFenceRun || 0,
-            state._markdownFenceOpening === true,
-            state._markdownFenceClosingRun || 0,
-            state._markdownLineIndent || 0
-          );
-          state._markdownBuffer = textToHold;
-          state._markdownCodeSpanRun = backtickRun || 0;
-          state._markdownTrailingBackslash = trailingBackslash === true;
-          state._markdownFenceRun = fenceRun || 0;
-          state._markdownFenceOpening = fenceOpening === true;
-          state._markdownFenceClosingRun = fenceClosingRun || 0;
-          state._markdownLineIndent = lineIndent || 0;
-
-          // Fully-held chunk (e.g. "`" + "code" -> whole text deferred to the
-          // boundary buffer): emitting an empty delta here opens a text block
-          // and fires a zero-length text_delta for nothing. The held content
-          // flushes on the next chunk; skip the event pair entirely.
-          if (textToEmit) {
-            // Open a new text block only if none is open yet
-            if (state.openTextBlockIdx === null) {
-              const idx = state.contentBlockIndex++;
-              state.openTextBlockIdx = idx;
-              results.push({
-                type: "content_block_start",
-                index: idx,
-                content_block: { type: "text", text: "" },
-              });
-            }
-            results.push({
-              type: "content_block_delta",
-              index: state.openTextBlockIdx,
-              delta: { type: "text_delta", text: textToEmit },
-            });
+        const segments = consumeTextualReasoningChunk(part.text, state._textualReasoning);
+        for (const segment of segments) {
+          if (segment.kind === "reasoning") {
+            emitThinkingBlock(segment.text, state, results);
+          } else {
+            emitRegularTextSegment(segment.text, hasThoughtSig, state, results);
           }
         }
       }
@@ -468,6 +507,8 @@ export function geminiToClaudeResponse(chunk, state) {
 
   // ── Finish reason → close open blocks + message_delta + message_stop ──
   if (candidate.finishReason) {
+    // Release any held textual reasoning / partial tag prefix before closing blocks
+    flushTextualReasoningToResults(state, results);
     // Close any still-open text block before finishing
     flushMarkdownBuffer(state, results);
     // An unterminated <tool_call>/<invoke> tail was prose after all; release it as text.
