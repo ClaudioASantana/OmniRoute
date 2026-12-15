@@ -67,11 +67,112 @@ export function stripHarnessWrappers(text: string): string {
   return out;
 }
 
-function classifiableText(input: RuleInput): string {
-  return input.messages
-    .map((m) => (typeof m.content === "string" ? stripHarnessWrappers(m.content) : ""))
+/** Text a human wrote in one message: a string, or the text parts of a content array. */
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      const p = part as { type?: unknown; text?: unknown };
+      if (typeof p?.text !== "string") return "";
+      // tool_result / tool_use parts carry tool output, not the request.
+      if (p.type !== undefined && p.type !== "text" && p.type !== "input_text") return "";
+      return p.text;
+    })
     .join("\n");
 }
+
+/**
+ * The text the complexity rules judge: the task, not the conversation.
+ *
+ * With roles, that is the latest user message that still has human text once harness
+ * wrappers are removed — a tool_result-only turn or a lone system-reminder is skipped, so an
+ * agent loop keeps judging the request that started it. Scoring the whole history made every
+ * coding-agent turn look complex (its code and tool output are in the history) and every short
+ * follow-up inherit that. Role-less inputs keep the old behaviour: all messages joined.
+ */
+function classifiableText(input: RuleInput): string {
+  const messages = input.messages;
+  if (messages.some((m) => typeof m?.role === "string")) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role !== "user") continue;
+      const text = stripHarnessWrappers(messageText(messages[i].content)).trim();
+      if (text) return text;
+    }
+    return "";
+  }
+  return messages.map((m) => stripHarnessWrappers(messageText(m?.content))).join("\n");
+}
+
+/** Lower-case and drop diacritics, so "concorrência" and "concorrencia" match one pattern. */
+function normalizeForKeywords(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/\p{M}+/gu, "")
+    .toLowerCase();
+}
+
+/** How many patterns appear at least once. Presence, not frequency: repeating a word adds nothing. */
+function countPresent(text: string, patterns: readonly RegExp[]): number {
+  return patterns.reduce((n, re) => n + (re.test(text) ? 1 : 0), 0);
+}
+
+// Keyword lists match normalized text (lower case, no diacritics), English and pt-BR together.
+
+/** Software-engineering task vocabulary: asks to build or change code, even with no code shown. */
+const ENGINEERING_TASK_TERMS: readonly RegExp[] = [
+  /\brefac?tor\w*/, // refactor, refatore, refatoração
+  /\bimplement\w*/, // implement, implemente, implementação
+  /\bmodul(?:o|e|os|es)\b/,
+  /\bdistribu(?:ted|ido|ida|idos|idas)\b/,
+  /\breplica(?:s|tion|cao|coes)?\b/,
+  /\b(?:concurren\w*|concorren\w*|parallel\w*|paralel\w*|multithread\w*)/,
+  /\b(?:typescript|javascript|python|rust|golang|java|kotlin|sql)\b/,
+  /\b(?:tests|testes|unit tests?|testes? unitarios?|test coverage|cobertura de testes)\b/,
+  /\b(?:api|endpoints?|schema|database|banco de dados|migration|migracao)\b/,
+  /\b(?:algorit\w*|data structures?|estruturas? de dados)/,
+  /\b(?:debug\w*|depur\w*)/,
+  /\b(?:architecture|arquitetura|design patterns?|padr(?:ao|oes) de projeto)\b/,
+  /\b(?:optimi[sz]\w*|otimiz\w*|performance|desempenho|latenc\w*|throughput)/,
+];
+
+/** Concepts that take deep reasoning to get right, whatever the domain. */
+const HARD_CONCEPT_TERMS: readonly RegExp[] = [
+  /\b(?:race conditions?|data races?|condic(?:ao|oes) de corrida)\b/,
+  /\b(?:deadlocks?|livelocks?|starvation)\b/,
+  /\binvariant\w*/, // invariant, invariantes
+  /\b(?:eventual consistency|consistencia eventual|linearizab\w*|consensus|consenso distribuido|paxos|raft|crdts?)\b/,
+  /\b(?:asymptotic\w*|assintotic\w*|big[- ]o|np[- ]hard|np[- ]complet\w*)/,
+  /\b(?:prove|provar|proof|formal proof|prova formal|demonstr(?:e|ar) que)\b/,
+  /\btrade[- ]?offs?\b/,
+  /\b(?:edge cases?|casos? de borda|casos? limite)\b/,
+  /\b(?:dynamic programming|programacao dinamica|recurrence|recorrencia)\b/,
+];
+
+/** Analysis verbs and connectives. English connectives are already in detectReasoningDepth. */
+const REASONING_TERMS: readonly RegExp[] = [
+  /\b(?:analy[sz]\w*|analis\w*|analise)\b/,
+  /\b(?:compare|comparing|compar(?:e|ar|ando|acao))\b/,
+  /\b(?:evaluate|evaluating|avali\w*)/,
+  /\b(?:justify|justifi(?:que|car))\b/,
+  /\b(?:explain why|explique (?:por que|porque))\b/,
+  /\b(?:primeiro|em seguida|por fim|finalmente)\b/,
+  /\b(?:portanto|consequentemente|porque|pois|ja que)\b/,
+  /\b(?:passo a passo|vamos pensar|vamos analisar)\b/,
+  /\b(?:precisamos|devemos|a abordagem)\b/,
+  /\b(?:suponha|considere que|assumindo)\b/,
+  /\bse\b.{1,200}?\bentao\b/, // bounded: no quadratic scan on hostile input
+];
+
+const MATH_TERMS: readonly RegExp[] = [
+  /\b(?:equations?|equac(?:ao|oes))\b/,
+  /\b(?:derivatives?|derivad[ao]s?|integrals?|integra(?:l|is))\b/,
+  /\b(?:matri(?:x|ces)|matriz(?:es)?)\b/,
+  /\b(?:probabilit\w*|probabilidad\w*|estatistic\w*)/,
+  /\b(?:theorem\w*|teorema\w*|logarithm\w*|logaritm\w*)/,
+  /\b(?:asymptotic\w*|assintotic\w*)/,
+  /\bo\(\s*(?:1|n|log n|n log n|n\^?2|2\^n)\s*\)/,
+];
 
 export function detectCodeComplexity(input: RuleInput): number {
   const allText = classifiableText(input);
@@ -98,7 +199,9 @@ export function detectCodeComplexity(input: RuleInput): number {
     return sum + (matches ? matches.length : 0);
   }, 0);
 
-  const raw = codeBlockCount * 5 + inlineCodeCount * 0.5 + langMatches * 2;
+  const taskTerms = countPresent(normalizeForKeywords(allText), ENGINEERING_TASK_TERMS);
+
+  const raw = codeBlockCount * 5 + inlineCodeCount * 0.5 + langMatches * 2 + taskTerms * 3;
   return Math.min(25, Math.round(raw));
 }
 
@@ -121,7 +224,9 @@ export function detectMathComplexity(input: RuleInput): number {
     return sum + (matches ? matches.length : 0);
   }, 0);
 
-  const raw = latexCount * 4 + mathMatches * 1.5;
+  const mathTerms = countPresent(normalizeForKeywords(allText), MATH_TERMS);
+
+  const raw = latexCount * 4 + mathMatches * 1.5 + mathTerms * 3;
   return Math.min(20, Math.round(raw));
 }
 
@@ -141,9 +246,13 @@ export function detectReasoningDepth(input: RuleInput): number {
     return sum + (matches ? matches.length : 0);
   }, 0);
 
+  const normalized = normalizeForKeywords(allText);
+  const reasoningTerms = countPresent(normalized, REASONING_TERMS);
+  const hardConcepts = countPresent(normalized, HARD_CONCEPT_TERMS);
+
   const messageDepthBonus = Math.min(5, input.messages.length);
 
-  const raw = reasonMatches * 2 + messageDepthBonus;
+  const raw = reasonMatches * 2 + reasoningTerms * 2 + hardConcepts * 4 + messageDepthBonus;
   return Math.min(20, Math.round(raw));
 }
 
@@ -170,13 +279,36 @@ export function detectToolCalling(input: RuleInput): number {
 }
 
 export function detectDomainSpecificity(input: RuleInput): number {
-  const allText = classifiableText(input);
+  // Normalized (lower case, no diacritics); each term is "English|pt-BR" so a domain's cap holds.
+  const allText = normalizeForKeywords(classifiableText(input));
 
   const domainTerms: Record<string, RegExp[]> = {
-    medical: [/\bdiagnosis\b/i, /\bsymptoms\b/i, /\btreatment\b/i, /\bpatient\b/i, /\bclinical\b/i],
-    legal: [/\bpursuant\b/i, /\bstatute\b/i, /\bliability\b/i, /\bjurisdiction\b/i, /\bhereby\b/i],
-    scientific: [/\bhypothesis\b/i, /\bmethodology\b/i, /\bempirical\b/i, /\bsignificant\b/i],
-    financial: [/\bportfolio\b/i, /\bdividend\b/i, /\bamortization\b/i, /\barbitrage\b/i],
+    medical: [
+      /\b(?:diagnosis|diagnostico)\b/,
+      /\b(?:symptoms|sintomas)\b/,
+      /\b(?:treatment|tratamento)\b/,
+      /\b(?:patient|paciente)\b/,
+      /\b(?:clinical|clinic[oa])\b/,
+    ],
+    legal: [
+      /\b(?:pursuant|nos termos d[oa])\b/,
+      /\b(?:statute|estatuto)\b/,
+      /\b(?:liability|responsabilidade civil)\b/,
+      /\b(?:jurisdiction|jurisdicao)\b/,
+      /\b(?:hereby|pelo presente)\b/,
+    ],
+    scientific: [
+      /\b(?:hypothesis|hipotese)\b/,
+      /\b(?:methodology|metodologia)\b/,
+      /\b(?:empirical|empiric[oa]s?)\b/,
+      /\b(?:significant|significativ[oa]s?)\b/,
+    ],
+    financial: [
+      /\b(?:portfolio|carteira de investimentos?)\b/,
+      /\b(?:dividend|dividendos?)\b/,
+      /\b(?:amortization|amortizacao)\b/,
+      /\b(?:arbitrage|arbitragem)\b/,
+    ],
   };
 
   let maxDomainScore = 0;
