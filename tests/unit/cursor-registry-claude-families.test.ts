@@ -15,7 +15,6 @@ const CURSOR_FAMILY_REPRESENTATIVES = [
   "gpt-5.6-sol-medium",
   "gpt-5.6-terra-medium",
   "gpt-5.6-luna-medium",
-  "gemini-3.7-flash-high",
   "gemini-3.1-pro",
   "kimi-k3-max",
   "kimi-k2.7-code",
@@ -52,6 +51,14 @@ test("cursor registry omits redundant bare ids for parameterized models", () => 
   }
 });
 
+test("cursor registry drops Gemini 3.7 Flash, which Cursor now rejects as deprecated", () => {
+  // Live Cursor responses: "Model is deprecated Gemini 3.7 Flash is no longer available."
+  const ids = new Set(cursorProvider.models.map((model) => model.id));
+  for (const id of ["gemini-3.7-flash-high", "gemini-3.7-flash-medium", "gemini-3.7-flash-low"]) {
+    assert.equal(ids.has(id), false, `deprecated Cursor model still listed: ${id}`);
+  }
+});
+
 test("cursor registry keeps thinking, effort/reasoning and fast variants selectable", () => {
   const ids = new Set(cursorProvider.models.map((model) => model.id));
   for (const id of [
@@ -66,7 +73,6 @@ test("cursor registry keeps thinking, effort/reasoning and fast variants selecta
     "gpt-5.6-sol-max-fast",
     "gpt-5.6-terra-max-fast",
     "gpt-5.6-luna-max-fast",
-    "gemini-3.7-flash-high",
     "kimi-k3-max",
     "glm-5.2-max",
   ]) {
@@ -134,7 +140,6 @@ test("cursor registry orders each model family by quality, thinking and speed", 
     ["gpt-5.6-sol-max-fast", "gpt-5.6-sol-max", "gpt-5.6-sol-none"],
     ["gpt-5.6-terra-max-fast", "gpt-5.6-terra-max", "gpt-5.6-terra-none"],
     ["gpt-5.6-luna-max-fast", "gpt-5.6-luna-max", "gpt-5.6-luna-none"],
-    ["gemini-3.7-flash-high", "gemini-3.7-flash-low"],
     ["kimi-k3-max", "kimi-k3-low"],
     ["glm-5.2-max", "glm-5.2-high"],
   ]) {

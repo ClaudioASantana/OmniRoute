@@ -268,9 +268,6 @@ export const cursorProvider: RegistryEntry = {
       "gpt-5.6-luna",
       (model) => !model.id.endsWith("-fast")
     ),
-    { id: "gemini-3.7-flash-high", name: "Gemini 3.7 Flash High" },
-    { id: "gemini-3.7-flash-medium", name: "Gemini 3.7 Flash Medium" },
-    { id: "gemini-3.7-flash-low", name: "Gemini 3.7 Flash Low" },
     { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
     { id: "kimi-k3-max", name: "Kimi K3 Max" },
     { id: "kimi-k3-high", name: "Kimi K3 High" },
