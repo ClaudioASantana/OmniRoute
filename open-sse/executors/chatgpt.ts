@@ -67,7 +67,10 @@ export function prepareChatGptRequest(model: string, source: unknown) {
         : [];
   body.input = input.map((value) => {
     const item = record.parse(value);
-    if (item.type === "additional_tools") checkTools(item.tools);
+    if (item.type === "additional_tools") {
+      checkTools(item.tools);
+      return { ...item, role: "developer" };
+    }
     // Preserve opaque reasoning and tool items; normalize only message roles.
     return item.role === "system" ? { ...item, role: "developer" } : { ...item };
   });
@@ -77,7 +80,11 @@ export function prepareChatGptRequest(model: string, source: unknown) {
     const clientTools = tools.filter((tool) => tool.type === "function" || tool.type === "custom");
     body.tools = tools.filter((tool) => tool.type !== "function" && tool.type !== "custom");
     if (clientTools.length)
-      (body.input as unknown[]).unshift({ type: "additional_tools", tools: clientTools });
+      (body.input as unknown[]).unshift({
+        type: "additional_tools",
+        role: "developer",
+        tools: clientTools,
+      });
   }
   return body;
 }

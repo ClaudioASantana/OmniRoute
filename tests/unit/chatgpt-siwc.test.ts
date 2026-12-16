@@ -657,6 +657,7 @@ test("request uses public Responses contract, preserves opaque items and package
   assert.equal(body._secret, undefined);
   const input = body.input as Record<string, unknown>[];
   assert.equal(input[0].type, "additional_tools");
+  assert.equal(input[0].role, "developer");
   assert.equal(input[1].role, "developer");
   assert.deepEqual(input[2], opaque);
   assert.equal(source.input[0].role, "system");
@@ -669,6 +670,43 @@ test("request uses public Responses contract, preserves opaque items and package
   const result = await executor.execute({ model: "m", body: {}, stream: false, credentials: {} });
   assert.ok(result instanceof Response);
   assert.equal(result.status, 403);
+});
+
+test("prepareChatGptRequest enforces developer role on synthesized and passthrough additional_tools", () => {
+  const fnTool = { type: "function", name: "get_time", parameters: { type: "object" } };
+  const customTool = { type: "custom", name: "apply_patch" };
+  const webSearchTool = { type: "web_search" };
+  const passthroughMissingRole = { type: "additional_tools", tools: [fnTool] };
+  const passthroughSystemRole = { type: "additional_tools", role: "system", tools: [customTool] };
+  const passthroughUserRole = { type: "additional_tools", role: "user", tools: [fnTool] };
+  const source = {
+    input: [
+      passthroughMissingRole,
+      passthroughSystemRole,
+      passthroughUserRole,
+      { role: "user", content: "hi" },
+    ],
+    tools: [fnTool, customTool, webSearchTool],
+  };
+
+  const body = prepareChatGptRequest("gpt-6-luna", source);
+  const input = body.input as Record<string, unknown>[];
+
+  assert.deepEqual(input[0], {
+    type: "additional_tools",
+    role: "developer",
+    tools: [fnTool, customTool],
+  });
+  assert.deepEqual(body.tools, [webSearchTool]);
+  assert.equal(input[1].role, "developer");
+  assert.equal(input[2].role, "developer");
+  assert.equal(input[3].role, "developer");
+  assert.equal(input[4].role, "user");
+
+  // Caller input objects must not be mutated in place.
+  assert.equal("role" in passthroughMissingRole, false);
+  assert.equal(passthroughSystemRole.role, "system");
+  assert.equal(passthroughUserRole.role, "user");
 });
 
 test("code exchange uses issued client and resource; refresh rotates credentials without scope widening", async (t) => {
