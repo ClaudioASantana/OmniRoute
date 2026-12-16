@@ -78,6 +78,20 @@ export function isAllAccountsRateLimitedResponse(
   return ALL_ACCOUNTS_RATE_LIMITED_PATTERNS.some((p) => p.test(errorText));
 }
 
+/**
+ * #5085: An empty-content / empty-response / empty-turn 502 means the upstream
+ * connection answered without usable output for this model. It is a model-level
+ * failure, not a connection or provider-wide outage.
+ */
+export function isEmptyContentFailure(status: number, errorText: string): boolean {
+  return (
+    status === 502 &&
+    (/empty content/i.test(errorText) ||
+      /empty response/i.test(errorText) ||
+      /empty turn/i.test(errorText))
+  );
+}
+
 // #1731v2 guard: a provider circuit-breaker-open response (503 + `X-OmniRoute-Provider-Breaker`
 // header / `provider_circuit_open` error code, see providerCircuitOpenResponse) is an OmniRoute
 // resilience signal, NOT a per-connection upstream failure. It must keep being treated as an
@@ -625,6 +639,9 @@ export function shouldSkipConnDisable(
     isSelfInflictedUpstreamTimeout(result.status, result.errorType, provider) ||
     // #14948: a ChatGPT Web browser-bridge failure is local, not an account failure.
     isChatGptWebBridgeFailure(provider, result.error) ||
+    // Unconfirmed Cursor empty-turn 502 is model-scoped; do not cool down the connection.
+    ((provider === "cursor" || provider === "cursor-api") &&
+      isEmptyContentFailure(result.status, errorText)) ||
     isReqScoped400
   );
 }

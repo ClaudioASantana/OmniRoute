@@ -27,7 +27,11 @@ import {
   isAlibabaModelStudioProvider,
 } from "../alibabaFreeTier.ts";
 import { RateLimitReason } from "../../config/constants.ts";
-import { isProviderCircuitOpenResult, isRequestScopedUpstreamFailure } from "./comboPredicates.ts";
+import {
+  isEmptyContentFailure,
+  isProviderCircuitOpenResult,
+  isRequestScopedUpstreamFailure,
+} from "./comboPredicates.ts";
 import {
   containsModelUnavailableMessage,
   isCloudflareFingerprintRejection,
@@ -63,15 +67,9 @@ const CONNECTION_LEVEL_ERROR_STATUSES = [408, 500, 502, 503, 504, 524];
 // sibling connections on the same provider).
 const AUTH_LEVEL_ERROR_STATUSES = [401, 403];
 
-// #5085: an "empty content" 502 is the synthetic status chatCore assigns to a provider that
-// answered HTTP 200 with no usable completion (isEmptyContentResponse). The connection is
-// HEALTHY — it just returned an empty body — so this must NOT be classified as a connection
-// failure (which would exhaust the whole provider/connection and skip every remaining
-// same-provider leg via #1731v2). It is a model-level transient failure: advance to the next
-// leg, leaving the rest of that provider's legs eligible.
-function isEmptyContentFailure(status: number, errorText: string): boolean {
-  return status === 502 && (/empty content/i.test(errorText) || /empty response/i.test(errorText));
-}
+// #5085: empty-content / empty-response / empty-turn 502 handling is shared via
+// comboPredicates.ts::isEmptyContentFailure so same-provider/same-connection sibling legs
+// remain eligible in-request.
 
 /**
  * #14313: streamReadiness rewrites an upstream stream that dies before any non-ping event
@@ -483,6 +481,7 @@ function isProviderQuotaExhausted(
   return (
     Boolean(provider && provider !== "unknown") &&
     !isLocalCooldown &&
+    !isEmptyContentFailure(result.status, errorText) &&
     !(requestScopedFailure || isRequestScopedUpstreamFailure(structuredError)) &&
     !hasPerModelQuota(provider as string, rawModel) &&
     !(canonicalProvider === "claude" && isClaudeMinuteRateLimitText(errorText)) &&

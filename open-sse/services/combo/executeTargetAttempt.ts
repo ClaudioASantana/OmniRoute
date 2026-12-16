@@ -74,6 +74,7 @@ import {
   requestScopedReplayKey,
   clampDeadlineFailureBudget,
   isReadinessDeadlineFailure,
+  isEmptyContentFailure,
 } from "./comboPredicates.ts";
 import { isInstanceDraining as isDraining } from "../../utils/drainStatus.ts";
 import { applyComboTargetExhaustion } from "./targetExhaustion.ts";
@@ -1414,6 +1415,7 @@ export async function executeTargetAttempt(
       provider !== "unknown" &&
       !scopedFailure &&
       !isModelScopedClaudeQuota &&
+      !isEmptyContentFailure(result.status, errorText) &&
       !((result.status === 500 || result.status === 429) && hasPerModelQuota(provider, rawModel)) &&
       // Same rationale as the provider breaker above: a failure raised by our
       // own shutdown must not cool the provider down for every later request.
