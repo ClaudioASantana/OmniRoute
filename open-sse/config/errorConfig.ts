@@ -69,6 +69,11 @@ export const COOLDOWN_MS = {
   unauthorized: 2 * 60 * 1000,
   paymentRequired: 2 * 60 * 1000,
   notFound: 2 * 60 * 1000,
+  // Plan entitlement exhausted for one model (Cursor "<Model> is not included in
+  // your weekly usage"): the model stays refused until the weekly window resets,
+  // so a 2-minute not-found lock made combos re-hit it all week. Still
+  // model-scoped (siblings on the same connection stay routable).
+  planEntitlement: 6 * 60 * 60 * 1000,
   notFoundLocal: 5 * 1000,
   transientInitial: TRANSIENT_COOLDOWN_MS,
   transientMax: 60 * 1000,

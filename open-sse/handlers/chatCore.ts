@@ -281,6 +281,7 @@ import {
   type EffectiveServiceTier,
 } from "./chatCore/serviceTier.ts";
 import { isCompactResponsesEndpoint } from "../executors/codex.ts";
+import { isCursorWeeklyModelEntitlement } from "../executors/cursor/cursorErrors.ts";
 import { extractUsageFromResponse } from "./usageExtractor.ts";
 import {
   updateFromHeaders,
@@ -3279,7 +3280,12 @@ async function handleChatCoreInner({
             suffix: "routing to other accounts (enter a Project ID to restore)",
           });
         } else if (errorType === PROVIDER_ERROR_TYPES.MODEL_NOT_FOUND) {
-          const notFoundCooldownMs = COOLDOWN_MS.notFound;
+          // A Cursor weekly-plan entitlement refusal stays refused until the window
+          // resets; the 2-minute not-found lock made combos re-hit it all week.
+          const notFoundCooldownMs =
+            provider === "cursor" && isCursorWeeklyModelEntitlement(message)
+              ? COOLDOWN_MS.planEntitlement
+              : COOLDOWN_MS.notFound;
           if (!(await shouldIsolateProbeFailures())) {
             const modelToLock = targetModel || model;
             const { learnCopilotModelRejection } = await import(

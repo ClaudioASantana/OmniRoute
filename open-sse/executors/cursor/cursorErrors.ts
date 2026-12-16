@@ -100,6 +100,11 @@ export function isCursorStreamTimeoutError(value: unknown): boolean {
   return errorCode(value) === "CURSOR_STREAM_TIMEOUT";
 }
 
+/** True when Cursor refused one model because the plan's weekly usage excludes it. */
+export function isCursorWeeklyModelEntitlement(text: string | null | undefined): boolean {
+  return typeof text === "string" && WEEKLY_MODEL_ENTITLEMENT.test(text);
+}
+
 export function classifyCursorErrorKind(rawMessage: string): CursorErrorKind {
   const lower = rawMessage.toLowerCase();
 

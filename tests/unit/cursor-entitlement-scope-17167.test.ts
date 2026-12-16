@@ -138,6 +138,14 @@ test("isolated DB/chat pipeline: lock only the rejected model; sibling and secon
   const lockedId = attempts[0].connectionId;
   assert.ok(lockedId);
   assert.equal(fallback.isModelLocked("cursor", lockedId, model), true);
+  // A weekly-plan entitlement does not come back in 2 minutes: the generic
+  // not-found lock made combos re-hit the refused model every ~2 min for days.
+  const lockInfo = fallback.getModelLockoutInfo("cursor", lockedId, model);
+  assert.ok(lockInfo, "entitlement lock info");
+  assert.ok(
+    lockInfo.remainingMs > 60 * 60 * 1000,
+    `entitlement lock must outlast the 2-minute not-found cooldown (got ${lockInfo.remainingMs}ms)`
+  );
   assert.equal(fallback.isModelLocked("cursor", lockedId, sibling), false);
   assert.equal(lockedId, firstId);
   const otherId = secondId;
