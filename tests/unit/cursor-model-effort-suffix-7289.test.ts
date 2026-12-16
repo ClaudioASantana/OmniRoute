@@ -10,17 +10,21 @@ import { resolveRequestedModel } from "../../open-sse/utils/cursorAgentProtobuf"
 // an effort suffix carries the BASE model id (suffix stripped) plus a
 // separate ModelParameter — "effort" for Claude models, "reasoning" for GPT
 // models — not the full suffixed id crammed into model_id.
-test("resolveRequestedModel splits the effort suffix off pinned Claude model ids (#7289)", () => {
-  assert.deepEqual(resolveRequestedModel("claude-opus-4-8-high"), {
-    modelId: "claude-opus-4-8",
+test("resolveRequestedModel splits the effort suffix off legacy non-flattened Claude model ids (#7289)", () => {
+  assert.deepEqual(resolveRequestedModel("claude-4.6-sonnet-high"), {
+    modelId: "claude-4.6-sonnet",
     parameters: [{ id: "effort", value: "high" }],
   });
 });
 
-test("resolveRequestedModel splits the effort suffix off pinned Claude sonnet model ids (#7289)", () => {
+test("resolveRequestedModel keeps flattened Claude model ids verbatim without liveCatalogIds", () => {
+  assert.deepEqual(resolveRequestedModel("claude-opus-4-8-high"), {
+    modelId: "claude-opus-4-8-high",
+    parameters: [],
+  });
   assert.deepEqual(resolveRequestedModel("claude-sonnet-5-high"), {
-    modelId: "claude-sonnet-5",
-    parameters: [{ id: "effort", value: "high" }],
+    modelId: "claude-sonnet-5-high",
+    parameters: [],
   });
 });
 
@@ -81,34 +85,21 @@ test("resolveRequestedModel splits cursor-grok effort + fast together", () => {
   });
 });
 
-test("resolveRequestedModel expands Claude 1M catalog ids into complete wire parameters", () => {
+test("resolveRequestedModel preserves flattened Claude wire id + context=1m for 1M variants", () => {
   assert.deepEqual(resolveRequestedModel("claude-opus-5-thinking-max-fast-1m"), {
-    modelId: "claude-opus-5",
-    parameters: [
-      { id: "thinking", value: "true" },
-      { id: "context", value: "1m" },
-      { id: "effort", value: "max" },
-      { id: "fast", value: "true" },
-    ],
+    modelId: "claude-opus-5-thinking-max-fast",
+    parameters: [{ id: "context", value: "1m" }],
   });
   assert.deepEqual(resolveRequestedModel("claude-4.6-sonnet-high-thinking-1m"), {
-    modelId: "claude-sonnet-4-6",
-    parameters: [
-      { id: "thinking", value: "true" },
-      { id: "context", value: "1m" },
-      { id: "effort", value: "high" },
-    ],
+    modelId: "claude-4.6-sonnet-high-thinking",
+    parameters: [{ id: "context", value: "1m" }],
   });
 });
 
-test("resolveRequestedModel expands GPT-5.6 1M ids and keeps fast disabled", () => {
+test("resolveRequestedModel preserves flattened GPT-5.6 wire id + context=1m for 1M variants", () => {
   const id = "gpt-5.6-sol-xhigh-1m";
   assert.deepEqual(resolveRequestedModel(id, { liveCatalogIds: new Set([id]) }), {
-    modelId: "gpt-5.6-sol",
-    parameters: [
-      { id: "context", value: "1m" },
-      { id: "reasoning", value: "xhigh" },
-      { id: "fast", value: "false" },
-    ],
+    modelId: "gpt-5.6-sol-xhigh",
+    parameters: [{ id: "context", value: "1m" }],
   });
 });

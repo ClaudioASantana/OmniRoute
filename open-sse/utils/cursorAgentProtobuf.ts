@@ -37,6 +37,7 @@ import {
 import {
   CURSOR_EFFORT_SUFFIXES,
   applyCursorReasoningEffort,
+  isFlattenedCursorWireModel,
   resolveCursorContextModel,
 } from "./cursorAgentProtobuf/requestedModelParameters.ts";
 import {
@@ -458,6 +459,9 @@ export function resolveRequestedModel(
   if (oneMillionContext) return oneMillionContext;
   // Live catalog is authoritative for exact ids (flattened effort variants).
   if (opts?.liveCatalogIds?.has(normalized)) {
+    return { modelId: normalized, parameters: [] };
+  }
+  if (isFlattenedCursorWireModel(normalized)) {
     return { modelId: normalized, parameters: [] };
   }
   // Strip the "-fast" suffix and surface it as a parameter — only the composer

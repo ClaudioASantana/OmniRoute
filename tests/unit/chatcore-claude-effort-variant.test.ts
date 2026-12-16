@@ -38,7 +38,7 @@ for (const provider of ["cursor", "cu", "cursor-api", "cua"]) {
   }
 }
 
-test("Cursor preserves explicit client effort while its encoder owns non-catalog suffix fallback", () => {
+test("Cursor preserves explicit client effort while its encoder owns flattened passthrough and legacy fallback", () => {
   const body = { model: "claude-opus-5-low", reasoning_effort: "none", messages: [] };
   const result = applyClaudeEffortVariant({
     provider: "cursor",
@@ -48,7 +48,11 @@ test("Cursor preserves explicit client effort while its encoder owns non-catalog
   });
   assert.deepEqual(body, { model: "claude-opus-5-low", reasoning_effort: "none", messages: [] });
   assert.deepEqual(resolveRequestedModel(result.effectiveModel, { liveCatalogIds: new Set() }), {
-    modelId: "claude-opus-5",
+    modelId: "claude-opus-5-low",
+    parameters: [],
+  });
+  assert.deepEqual(resolveRequestedModel("claude-4.6-sonnet-low", { liveCatalogIds: new Set() }), {
+    modelId: "claude-4.6-sonnet",
     parameters: [{ id: "effort", value: "low" }],
   });
 });

@@ -22,10 +22,10 @@ test("resolveRequestedModel passes live-catalog GPT reasoning ids through verbat
   });
 });
 
-test("resolveRequestedModel still strips effort when id is absent from live catalog", () => {
+test("resolveRequestedModel still strips effort for legacy non-flattened ids when absent from live catalog", () => {
   const live = new Set(["composer-2"]);
-  assert.deepEqual(resolveRequestedModel("claude-opus-5-low", { liveCatalogIds: live }), {
-    modelId: "claude-opus-5",
+  assert.deepEqual(resolveRequestedModel("claude-4.6-sonnet-low", { liveCatalogIds: live }), {
+    modelId: "claude-4.6-sonnet",
     parameters: [{ id: "effort", value: "low" }],
   });
   assert.deepEqual(resolveRequestedModel("gpt-5.5-high", { liveCatalogIds: live }), {
@@ -34,10 +34,14 @@ test("resolveRequestedModel still strips effort when id is absent from live cata
   });
 });
 
-test("resolveRequestedModel still strips effort when liveCatalogIds is omitted", () => {
+test("resolveRequestedModel keeps flattened Claude ids verbatim even when liveCatalogIds is omitted", () => {
+  assert.deepEqual(resolveRequestedModel("claude-opus-5-low"), {
+    modelId: "claude-opus-5-low",
+    parameters: [],
+  });
   assert.deepEqual(resolveRequestedModel("claude-opus-4-8-high"), {
-    modelId: "claude-opus-4-8",
-    parameters: [{ id: "effort", value: "high" }],
+    modelId: "claude-opus-4-8-high",
+    parameters: [],
   });
 });
 

@@ -313,21 +313,18 @@ test("encodeAgentRunRequest sends ModelDetails for pinned thinking models (#3714
   // #3714: pinned Claude/GPT thinking variants returned an empty turn when sent only via
   // RequestedModel (field 9, bare model_id). cursor-agent's working wire format also
   // carries a ModelDetails envelope with model_id + display_model_id + display_name.
-  // #7289: the trailing effort suffix ("-xhigh") is now split off into a separate
-  // ModelParameter — the BASE id is what's shared across RequestedModel + ModelDetails.
+  // Flattened Cursor catalog models keep their full wire id across both envelopes.
   const modelId = "claude-opus-4-7-thinking-xhigh";
-  const baseModelId = "claude-opus-4-7-thinking";
   const buf = encodeAgentRunRequest({ modelId, userText: "hi" });
   const text = buf.toString("latin1");
-  const occurrences = text.split(baseModelId).length - 1;
+  const occurrences = text.split(modelId).length - 1;
   // RequestedModel.model_id (1) + ModelDetails {model_id, display_model_id, display_name}
-  // (3) → the base id must appear at least 4 times.
+  // (3) → the wire id must appear at least 4 times.
   assert.ok(
     occurrences >= 4,
-    `base model id must be encoded in both RequestedModel and ModelDetails (got ${occurrences})`
+    `wire model id must be encoded in both RequestedModel and ModelDetails (got ${occurrences})`
   );
-  assert.ok(text.includes("effort"), "effort parameter id present (#7289)");
-  assert.ok(text.includes("xhigh"), "effort parameter value present (#7289)");
+  assert.ok(!text.includes("effort"), "flattened wire id must not emit effort parameter");
 });
 
 test("encodeAgentRunRequest keeps RequestedModel + parameters alongside ModelDetails (#3714)", () => {
@@ -366,11 +363,13 @@ test("Grok 4.7 High 256K standard speed uses only RequestedModel", () => {
     return field.bytes.toString("utf8");
   };
   assert.equal(text(modelFields, 1), "grok-4.7");
-  const parameters = modelFields.filter((field) => field.fieldNumber === 3).map((field) => {
-    assert.ok(field.wireType === WT_LEN);
-    const pair = decodeFields(field.bytes);
-    return [text(pair, 1), text(pair, 2)];
-  });
+  const parameters = modelFields
+    .filter((field) => field.fieldNumber === 3)
+    .map((field) => {
+      assert.ok(field.wireType === WT_LEN);
+      const pair = decodeFields(field.bytes);
+      return [text(pair, 1), text(pair, 2)];
+    });
   assert.deepEqual(parameters, [
     ["context", "256k"],
     ["reasoning_effort", "high"],

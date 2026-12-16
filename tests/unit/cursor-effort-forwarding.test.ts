@@ -101,12 +101,8 @@ test("OpenAI-to-Cursor translation preserves explicit reasoning_effort through t
 test("one-million context is sent as the verified context=1m model parameter", () => {
   const request = encodeAgentRunRequest({ modelId: "gpt-5.6-sol-high-1m", userText: "hi" });
   assert.deepEqual(requestedModel(request), {
-    modelId: "gpt-5.6-sol",
-    parameters: [
-      { id: "context", value: "1m" },
-      { id: "reasoning", value: "high" },
-      { id: "fast", value: "false" },
-    ],
+    modelId: "gpt-5.6-sol-high",
+    parameters: [{ id: "context", value: "1m" }],
   });
 });
 

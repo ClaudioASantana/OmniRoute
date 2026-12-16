@@ -101,15 +101,11 @@ function resolveGptOneMillionContextModel(legacyId: string): CursorRequestedMode
   const match = /^(gpt-5\.6-(?:sol|terra|luna))-(none|low|medium|high|xhigh|max)$/.exec(legacyId);
   if (!match) return null;
 
-  const [, modelId, reasoning] = match;
+  const [, , reasoning] = match;
   if (!CURSOR_GPT_REASONING_LEVELS.some((level) => level === reasoning)) return null;
   return {
-    modelId,
-    parameters: [
-      { id: "context", value: "1m" },
-      { id: "reasoning", value: reasoning },
-      { id: "fast", value: "false" },
-    ],
+    modelId: legacyId,
+    parameters: [{ id: "context", value: "1m" }],
   };
 }
 
@@ -131,13 +127,10 @@ function resolveClaudeOneMillionVariant(
   if (leadingThinking) variant = variant.slice("thinking-".length);
   if (!isCursorEffort(variant)) return null;
 
-  const parameters = [
-    { id: "thinking", value: String(trailingThinking || leadingThinking) },
-    { id: "context", value: "1m" },
-    { id: "effort", value: variant },
-  ];
-  if (family.supportsFast) parameters.push({ id: "fast", value: String(fast) });
-  return { modelId: family.modelId, parameters };
+  return {
+    modelId: legacyId,
+    parameters: [{ id: "context", value: "1m" }],
+  };
 }
 
 function resolveClaudeOneMillionContextModel(legacyId: string): CursorRequestedModel | null {
@@ -148,11 +141,23 @@ function resolveClaudeOneMillionContextModel(legacyId: string): CursorRequestedM
   return null;
 }
 
+const CURSOR_FLATTENED_WIRE_PATTERNS = [
+  /^claude-(?:opus-(?:5-5|5|4-8|4-7)|sonnet-5|fable-5(?:-[12])?)-(?:thinking-)?(?:low|medium|high|xhigh|max)(?:-fast)?$/,
+  /^gpt-5\.6-(?:sol|terra|luna)-(?:none|low|medium|high|xhigh|max)(?:-fast)?$/,
+] as const;
+
 /**
- * Cursor reuses each legacy slug for both its default and 1M context variants,
- * so the public catalog adds a terminal `-1m` discriminator. Translate that
- * synthetic id to the canonical wire model plus the complete parameter set
- * reported by Cursor's AvailableModels metadata.
+ * Returns true when `normalized` belongs to a flattened Cursor wire family whose
+ * bare base model id Cursor rejects with ERROR_BAD_MODEL_NAME.
+ */
+export function isFlattenedCursorWireModel(normalized: string): boolean {
+  return CURSOR_FLATTENED_WIRE_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+/**
+ * Cursor reuses each flattened wire slug for both its default and 1M context
+ * variants, so the public catalog adds a terminal `-1m` discriminator.
+ * Preserve the flattened wire model id and attach `{ id: "context", value: "1m" }`.
  */
 export function resolveOneMillionContextModel(normalized: string): CursorRequestedModel | null {
   if (!normalized.endsWith(CURSOR_ONE_MILLION_SUFFIX)) return null;
