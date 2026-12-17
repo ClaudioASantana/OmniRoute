@@ -4,6 +4,7 @@ import { buildErrorBody, sanitizeErrorMessage } from "./error.ts";
 import { classifyProviderSafetyError, isProviderSafetyStopsEnabled } from "./providerSafety.ts";
 import { projectResponsesFailureOutput } from "./responsesFailureOutput.ts";
 import { SYNTHETIC_RESPONSES_SEQUENCE_NUMBER } from "./responsesSequence.ts";
+import { isChatGptSubscriptionUsageLimitText } from "../services/quotaTextCooldowns.ts";
 
 /**
  * Upstream stream-failure normalization + client-format error framing.
@@ -176,7 +177,8 @@ function looksLikeStreamRateLimit(code: string, type: string, message: string): 
     haystack.includes("quota") ||
     haystack.includes("too many requests") ||
     haystack.includes("limit reached") ||
-    haystack.includes("limit has been reached")
+    haystack.includes("limit has been reached") ||
+    haystack.includes("subscription sharing usage limit")
   );
 }
 
@@ -207,16 +209,18 @@ export function normalizeStreamFailurePayload(payload: unknown): StreamFailurePa
             : typeof record.message === "string" && record.message.trim()
               ? record.message
               : "Upstream failure";
+  const isChatGptSubscriptionLimit = isChatGptSubscriptionUsageLimitText(message);
   const requestScopedInputFailure =
-    isContentPolicyRefusal(error) ||
-    type === "invalid_request" ||
-    code === "invalid_request" ||
-    type === "invalid_request_error" ||
-    code === "invalid_request_error" ||
-    type === "context_length_exceeded" ||
-    code === "context_length_exceeded" ||
-    type === "context_window_exceeded" ||
-    code === "context_window_exceeded";
+    !isChatGptSubscriptionLimit &&
+    (isContentPolicyRefusal(error) ||
+      type === "invalid_request" ||
+      code === "invalid_request" ||
+      type === "invalid_request_error" ||
+      code === "invalid_request_error" ||
+      type === "context_length_exceeded" ||
+      code === "context_length_exceeded" ||
+      type === "context_window_exceeded" ||
+      code === "context_window_exceeded");
   const explicitStatus =
     toStreamFailureStatus(error.status_code) ??
     toStreamFailureStatus(error.status) ??
@@ -230,24 +234,35 @@ export function normalizeStreamFailurePayload(payload: unknown): StreamFailurePa
     type,
     message,
   });
-  const status =
-    explicitStatus ??
-    safety?.status ??
-    (requestScopedInputFailure
-      ? 400
-      : type === "authentication_error" || code === "invalid_api_key"
-        ? 401
-        : type === "permission_error" || code === "permission_denied"
-          ? 403
-          : looksLikeStreamRateLimit(code, type || "", message)
-            ? 429
-            : 502);
+  const status = isChatGptSubscriptionLimit
+    ? 429
+    : (explicitStatus ??
+      safety?.status ??
+      (requestScopedInputFailure
+        ? 400
+        : type === "authentication_error" || code === "invalid_api_key"
+          ? 401
+          : type === "permission_error" || code === "permission_denied"
+            ? 403
+            : looksLikeStreamRateLimit(code, type || "", message)
+              ? 429
+              : 502));
+  const normalizedCode = isChatGptSubscriptionLimit
+    ? code && code !== "upstream_error"
+      ? code
+      : "usage_limit_reached"
+    : (safety?.code ?? code);
+  const normalizedType = isChatGptSubscriptionLimit
+    ? "rate_limit_error"
+    : safety
+      ? "invalid_request_error"
+      : type;
 
   return {
     status,
     message,
-    code: safety?.code ?? code,
-    ...(safety ? { type: "invalid_request_error" } : type ? { type } : {}),
+    code: normalizedCode,
+    ...(normalizedType ? { type: normalizedType } : {}),
     ...copyFailureSnapshot(record),
   };
 }

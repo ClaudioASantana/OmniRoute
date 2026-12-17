@@ -52,6 +52,7 @@ import { LOCAL_MODEL_COOLDOWN_HEADER } from "../../utils/localCooldownHeader.ts"
 import { isExplicitModelCapacityFailure } from "../accountFallback/perModelFailureScope.ts";
 import { targetSupportsEndpoint } from "./endpointCapabilities.ts";
 import { isModelScopedAccessDenial } from "../accountFallback/modelScopedAccessDenial.ts";
+import { isChatGptSubscriptionUsageLimitText } from "../quotaTextCooldowns.ts";
 import type { ComboLogger, ResolvedComboTarget } from "./types.ts";
 
 // Connection-level failure statuses: the provider connection itself is likely bad (upstream
@@ -306,6 +307,27 @@ export function applyComboTargetExhaustion(
   if (isSharedWalletCredits402(provider, result.status, opts.errorText)) {
     markSharedWalletCreditsExhaustion(effectiveTarget, { sets, log, tag });
     return { ...derived, providerExhausted: true, durableExhaustion: durableMark };
+  }
+
+  if (
+    canonicalProvider === "chatgpt" &&
+    isChatGptSubscriptionUsageLimitText(errorText || structuredError?.message)
+  ) {
+    if (target.connectionId) {
+      sets.exhaustedConnections.add(`${provider}:${target.connectionId}`);
+      log.info?.(tag, `ChatGPT Subscription Sharing usage limit exhausted for connection`);
+      return { ...derived, providerExhausted: true, durableExhaustion: durableMark };
+    }
+    if (effectiveTarget.connectionId) {
+      sets.exhaustedConnections.add(`${provider}:${effectiveTarget.connectionId}`);
+    }
+    sets.exhaustedProviders.add(provider as string);
+    log.info?.(tag, `ChatGPT Subscription Sharing usage limit exhausted for provider`);
+    return {
+      ...derived,
+      providerExhausted: true,
+      durableExhaustion: { scope: "provider", provider: provider as string },
+    };
   }
 
   if (

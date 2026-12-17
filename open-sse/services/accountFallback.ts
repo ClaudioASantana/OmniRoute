@@ -111,6 +111,7 @@ export function isAuthoritativeRetryHintSource(
 }
 import {
   isSubscriptionQuotaText,
+  isChatGptSubscriptionUsageLimitText,
   buildSubscriptionQuotaFallback,
   buildWeeklyQuotaFallback,
   buildSessionQuotaFallback,
@@ -2473,6 +2474,15 @@ export function checkFallbackError(
     // CodeBuddy Intl wraps its connection-wide WAF block in a 400 "request illegal".
     const codebuddyBlocked = getCodebuddyRequestIllegalMatch(provider, status, headers, errorStr);
     if (codebuddyBlocked) return ruleScopedResult(codebuddyBlocked);
+    if (isChatGptSubscriptionUsageLimitText(errorStr)) {
+      const subResult = buildSubscriptionQuotaFallback(
+        errorStr,
+        getUpstreamRetryHint,
+        parseRetryFromErrorText,
+        provider
+      );
+      if (subResult) return subResult;
+    }
     // Check structured error codes first (more reliable, no false positives)
     // OpenAI:  error.code === "model_not_found"
     // Anthropic: error.type === "not_found_error" / "permission_error"

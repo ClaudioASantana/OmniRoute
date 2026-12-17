@@ -118,6 +118,7 @@ import type { ResponseValidationConfig } from "./responseValidation.ts";
 import { resolveComboDailyReset } from "./comboDailyResetClock.ts";
 import type { ProtectedPriorityStopCause } from "./protectedPriorityStopStatus.ts";
 import { isProviderProbeResponse } from "../../../src/shared/utils/providerProbeResult.ts";
+import { isChatGptSubscriptionUsageLimitText } from "../quotaTextCooldowns.ts";
 import { recordLocalCircuitRefusal } from "./localCircuitRefusal.ts";
 import { getStrategyTraits } from "./strategyRegistry.ts";
 import {
@@ -489,10 +490,14 @@ export async function executeTargetAttempt(
         state.requestScopedFailureSeen ||= qualityFailure.requestScoped;
         if (qualityFailure.requestScoped)
           state.requestScopedRejectedModelKeys?.add(requestScopedReplayKey(modelStr));
+        const isChatGptSubscriptionLimit =
+          provider?.toLowerCase() === "chatgpt" &&
+          isChatGptSubscriptionUsageLimitText(quality.upstreamFailure?.message || quality.reason);
         if (
           provider &&
           rawModel &&
           !qualityFailure.requestScoped &&
+          !isChatGptSubscriptionLimit &&
           !(emptyStreamSiblingRecovery && quality.upstreamFailure?.emptyContent)
         ) {
           const mlSettings = resolveModelLockoutSettings(deps.settings);
@@ -522,6 +527,60 @@ export async function executeTargetAttempt(
           ...(effectiveConnectionId ? { connectionId: effectiveConnectionId } : {}),
         });
         state.observeFailure(false, target.executionKey);
+        if (isChatGptSubscriptionLimit) {
+          if (effectiveConnectionId) {
+            state.exhaustedConnections.add(`${provider}:${effectiveConnectionId}`);
+          }
+          deps.log.info(
+            "COMBO",
+            `ChatGPT Subscription Sharing usage limit on ${modelStr} — marking ${effectiveConnectionId ? `connection ${effectiveConnectionId}` : `provider ${provider}`} exhausted`
+          );
+          if (effectiveConnectionId) {
+            try {
+              const { markAccountUnavailable } = await import("@/sse/services/auth");
+              await markAccountUnavailable(
+                effectiveConnectionId,
+                429,
+                quality.upstreamFailure?.message ||
+                  quality.reason ||
+                  "Subscription Sharing usage limit",
+                provider,
+                rawModel
+              );
+            } catch {
+              /* best effort — in-request exhaustion already marked */
+            }
+          }
+          if (!target.connectionId && provider) {
+            let hasOtherAvailable = false;
+            try {
+              const { getRawProviderConnections } = await import("@/lib/db/providers");
+              const conns = await getRawProviderConnections({ provider, isActive: true });
+              const now = Date.now();
+              hasOtherAvailable = conns.some((c) => {
+                const cid = typeof c.id === "string" ? c.id : "";
+                if (!cid || cid === effectiveConnectionId) return false;
+                if (state.exhaustedConnections.has(`${provider}:${cid}`)) return false;
+                if (
+                  c.testStatus === "banned" ||
+                  c.testStatus === "expired" ||
+                  c.testStatus === "credits_exhausted"
+                ) {
+                  return false;
+                }
+                const until =
+                  typeof c.rateLimitedUntil === "string" ? Date.parse(c.rateLimitedUntil) : NaN;
+                return !(Number.isFinite(until) && until > now);
+              });
+            } catch {
+              hasOtherAvailable = false;
+            }
+            if (!hasOtherAvailable) {
+              state.exhaustedProviders.add(provider);
+            }
+          }
+          return protectedPriorityTarget ? qualityValidationFailure(quality) : null;
+        }
         // #17049: an in-stream provider safety stop is terminal — no same-target retry,
         // family sibling, or next target may replace it.
         if (isProviderSafetyStreamFailure(quality)) return qualityValidationFailure(quality);

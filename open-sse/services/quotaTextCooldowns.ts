@@ -46,6 +46,11 @@ function isClaudeSubscriptionQuotaText(lower: string, provider?: string | null):
   );
 }
 
+/** ChatGPT SIWC plan sharing quota exhaustion (surfaced as HTTP 400 invalid_request_error by OpenAI). */
+export function isChatGptSubscriptionUsageLimitText(errorText: string | null | undefined): boolean {
+  return errorText?.toLowerCase().includes("subscription sharing usage limit") ?? false;
+}
+
 export function isSubscriptionQuotaText(lower: string, provider?: string | null): boolean {
   return (
     lower.includes("usage limit reached") ||
@@ -58,6 +63,7 @@ export function isSubscriptionQuotaText(lower: string, provider?: string | null)
     lower.includes("plan's set usage limit") ||
     lower.includes("plan limit exceeded") ||
     lower.includes("usage limit exceeded") ||
+    isChatGptSubscriptionUsageLimitText(lower) ||
     // Model and account subscription limits are Claude-only, not generic RPM.
     isClaudeSubscriptionQuotaText(lower, provider)
   );

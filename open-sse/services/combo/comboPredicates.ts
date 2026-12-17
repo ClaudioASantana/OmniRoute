@@ -40,6 +40,7 @@ import { getTrustedLocalRateLimitResponse } from "../rateLimitManager/errors.ts"
 import { TRANSLATION_FAILURE_CODE } from "../../handlers/chatCore/translationFailure.ts";
 import { isLocalModelPolicyResponse } from "../resolvedModelAccess.ts";
 import { isInstanceDraining as isDraining } from "../../utils/drainStatus.ts";
+import { isChatGptSubscriptionUsageLimitText } from "../quotaTextCooldowns.ts";
 import type { ResolvedComboTarget } from "./types.ts";
 import {
   classifyComboOutcome,
@@ -411,6 +412,7 @@ export function classifyQualityFailure(quality: ResponseQualityResult): {
 export function isRequestScopedUpstreamFailure(error?: {
   code?: string | null;
   type?: string | null;
+  message?: string | null;
 }): boolean {
   const code = typeof error?.code === "string" ? error.code.toLowerCase() : "";
   const type = typeof error?.type === "string" ? error.type.toLowerCase() : "";
@@ -421,6 +423,7 @@ export function isRequestScopedUpstreamFailure(error?: {
   // sibling-account fallback can continue. Letting the generic type win here
   // stops rotation after the first such account and leaks its 401 to the client.
   if (CREDENTIAL_AUTH_ERROR_CODES.has(code)) return false;
+  if (isChatGptSubscriptionUsageLimitText(error?.message)) return false;
 
   return (
     REQUEST_SCOPED_UPSTREAM_ERROR_CODES[code] === true ||

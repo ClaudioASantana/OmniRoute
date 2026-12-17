@@ -139,6 +139,10 @@ import {
   isEgressBucketedLockScope,
   egressBucketedLockProviders,
 } from "@omniroute/open-sse/config/providerErrorRules.ts";
+import {
+  isChatGptSubscriptionUsageLimitText,
+  SUBSCRIPTION_QUOTA_COOLDOWN_MS,
+} from "@omniroute/open-sse/services/quotaTextCooldowns.ts";
 import { preflightQuota } from "@omniroute/open-sse/services/quotaPreflight.ts";
 import { resolveResilienceSettings } from "@/lib/resilience/settings";
 import { resolveModelLockoutSettings } from "@/lib/resilience/modelLockoutSettings";
@@ -2995,7 +2999,10 @@ export async function markAccountUnavailable(
     // ruleScope === "connection" alone — see isAgentrouterConnectionQuotaScope's
     // doc comment for why (a future permanent-state rule could pair scope
     // "connection" with a non-quota reason). That predicate is the actual guard.
-    const ruleScopeIsConnection = isAgentrouterConnectionQuotaScope(provider, fallbackResult);
+    const isChatGptSubscriptionLimit =
+      provider?.toLowerCase() === "chatgpt" && isChatGptSubscriptionUsageLimitText(errorText);
+    const ruleScopeIsConnection =
+      isAgentrouterConnectionQuotaScope(provider, fallbackResult) || isChatGptSubscriptionLimit;
     // #2997's disableCooling opt-out is respected here (`!disableCooling` below):
     // a connection with disableCooling=true skips this branch entirely and falls
     // into the per-model-quota block further down, which locks the model for up
@@ -3017,7 +3024,11 @@ export async function markAccountUnavailable(
     // flowing to the egress block with ruleScope undefined).
     if (ruleScopeIsConnection && provider && !disableCooling) {
       const connectionCooldownMs =
-        fallbackResult.cooldownMs > 0 ? fallbackResult.cooldownMs : COOLDOWN_MS.rateLimit;
+        fallbackResult.cooldownMs > 0
+          ? fallbackResult.cooldownMs
+          : isChatGptSubscriptionLimit
+            ? SUBSCRIPTION_QUOTA_COOLDOWN_MS
+            : COOLDOWN_MS.rateLimit;
       await updateProviderConnection(connectionId, {
         lastErrorType: fallbackResult.reason || RateLimitReason.QUOTA_EXHAUSTED,
         lastError: `Account quota exhausted (${provider})`,
@@ -3025,7 +3036,8 @@ export async function markAccountUnavailable(
         // #16305 (opt-in, COOLDOWN_RETRY_SKIP_REFUSALS_ENABLED): this branch only runs for a
         // renewing connection-scoped quota (ruleScopeIsConnection), so persist it as 429 —
         // with the flag on a persisted 403 would make the cooldown-aware retry skip the wait.
-        errorCode: isCooldownRetrySkipRefusalsEnabled() ? 429 : status,
+        errorCode:
+          isChatGptSubscriptionLimit || isCooldownRetrySkipRefusalsEnabled() ? 429 : status,
         backoffLevel: fallbackResult.newBackoffLevel ?? backoffLevel,
         rateLimitedUntil: getUnavailableUntil(connectionCooldownMs),
         testStatus: "unavailable",
